@@ -1,7 +1,9 @@
 import express from "express";
 import cors from "cors";
 import cookieParser from "cookie-parser";
-
+import { once } from "node:events";
+import { connectDB, disconnectDB, validateConfig } from "./lib/db.js";
+import prisma from "./lib/prisma.js";
 
 import authRoute from "./routes/auth.route.js";
 import testRoute from "./routes/test.route.js";
@@ -34,10 +36,52 @@ app.get('/test-cookie', (req, res) => {
     console.log(req.cookies); // Check what cookies are being received
     res.send('Cookie Test');
   });
-// app.listen(3000, () => {
-//     console.log("server is running");
-// })
-app.listen(3001, "0.0.0.0", () => {
+let server;
+let shuttingDown = false;
+
+async function shutdown() {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  await startup;
+
+  // Stop accepting requests and let active handlers finish using their clients.
+  if (server?.listening) {
+    const deadline = setTimeout(() => server.closeAllConnections(), 10000);
+    await new Promise(resolve => server.close(resolve));
+    clearTimeout(deadline);
+  }
+
+  const results = await Promise.allSettled([disconnectDB(), prisma.$disconnect()]);
+  if (results.some(result => result.status === "rejected")) {
+    console.error("Database cleanup failed.");
+    process.exitCode = 1;
+  }
+}
+
+async function start() {
+  try {
+    const mongooseEnabled = validateConfig();
+    if (mongooseEnabled) await connectDB();
+  } catch (error) {
+    console.error(error.message);
+    process.exitCode = 1;
+    return;
+  }
+
+  if (shuttingDown) return;
+  try {
+    server = app.listen(3001, "0.0.0.0");
+    await once(server, "listening");
     console.log("server is running");
-})
+  } catch {
+    console.error("HTTP server failed to start.");
+    process.exitCode = 1;
+  }
+}
+
+const startup = start();
+process.on("SIGINT", shutdown);
+process.on("SIGTERM", shutdown);
+await startup;
+if (process.exitCode) await shutdown();
 
