@@ -24,6 +24,14 @@ test("rejects missing database names without contacting MongoDB", async t => {
   await assert.rejects(connectDB(), /database name/);
 });
 
+test("rejects invalid ports and non-origin CORS settings", t => {
+  t.mock.property(process, "env", { ...config, PORT: "65536" });
+  assert.throws(validateConfig, /PORT/);
+  process.env.PORT = "3001";
+  process.env.CLIENT_URL = "http://localhost:5173/path";
+  assert.throws(validateConfig, /CLIENT_URL/);
+});
+
 test("concurrent callers share one attempt, errors are sanitized and retries work", async t => {
   t.mock.property(process, "env", { ...config });
   const connect = t.mock.method(mongoose, "connect", async () => {

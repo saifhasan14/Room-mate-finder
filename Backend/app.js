@@ -27,14 +27,14 @@ app.use("/api/posts", postRoute);
 app.use("/api/chats", chatRoute);
 app.use("/api/messages", messageRoute);
 
-app.use("/api/test", (req, res) => {
-    res.send("<h1>haha</h1>")
-})
+app.use((req, res) => res.status(404).json({ message: "Route not found" }));
+app.use((error, req, res, next) => {
+  if (res.headersSent) return next(error);
+  if (error.status === 413) return res.status(413).json({ message: "Request too large" });
+  if (error.status === 400) return res.status(400).json({ message: "Invalid request" });
+  return res.status(500).json({ message: "Internal server error" });
+});
 
-app.get('/test-cookie', (req, res) => {
-    console.log(req.cookies); // Check what cookies are being received
-    res.send('Cookie Test');
-  });
 let server;
 let shuttingDown = false;
 
@@ -69,12 +69,15 @@ async function start() {
   }
 
   if (shuttingDown) return;
+  const port = Number(process.env.PORT ?? 3001);
   try {
-    server = app.listen(3001, "0.0.0.0");
+    server = app.listen(port, process.env.HOST || "0.0.0.0");
     await once(server, "listening");
-    console.log("server is running");
-  } catch {
-    console.error("HTTP server failed to start.");
+    console.log("Server listening on port", server.address().port);
+  } catch (error) {
+    console.error(error.code === "EADDRINUSE"
+      ? `Port ${port} is in use. Set PORT to a free port.`
+      : "HTTP server failed to start.");
     process.exitCode = 1;
   }
 }

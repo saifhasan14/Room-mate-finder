@@ -69,7 +69,7 @@ describe("auth and user HTTP contracts", { skip: !port }, () => {
       const payload = jwt.verify(result.cookie.slice("token=".length), secret);
       assert.equal(payload.id, id);
       assert.equal(payload.isAdmin, false);
-      assert.equal(payload.exp - payload.iat, 604800000);
+      assert.equal(payload.exp - payload.iat, 604800);
     }
     const logout = await request("POST", "auth/logout", 200, {}, login.cookie);
     assert.equal(logout.cookie, "token=");
@@ -106,8 +106,8 @@ describe("auth and user HTTP contracts", { skip: !port }, () => {
     await request("POST", "auth/login", 400, account("sara"));
     await request("POST", "auth/login", 400, account("sam"));
     assert.equal((await request("DELETE", path, 200, {}, cookie)).data.message, "User deleted");
-    await request("PUT", path, 500, { username: "gone" }, cookie);
-    await request("DELETE", path, 500, {}, cookie);
+    await request("PUT", path, 404, { username: "gone" }, cookie);
+    await request("DELETE", path, 404, {}, cookie);
   });
 
   it("toggles saved posts, populates profile results and protects related records", async () => {
@@ -122,11 +122,15 @@ describe("auth and user HTTP contracts", { skip: !port }, () => {
     const listing = JSON.parse(JSON.stringify(post));
     assert.deepEqual(await profile(cookie), { userPosts: [listing], savedPosts: [] });
     assert.deepEqual(await profile(reader.cookie), { userPosts: [], savedPosts: [listing] });
-    await request("DELETE", "users/" + data.id, 500, {}, cookie);
-    await request("DELETE", "users/" + reader.data.id, 500, {}, reader.cookie);
+    await request("DELETE", "users/" + data.id, 409, {}, cookie);
+    await request("DELETE", "users/" + reader.data.id, 409, {}, reader.cookie);
     assert.equal((await save()).data.message, "Post removed from saved list");
     assert.deepEqual((await profile(reader.cookie)).savedPosts, []);
-    await request("POST", "users/save", 500, { postId: "invalid" }, cookie);
+    await request("POST", "users/save", 400, { postId: "invalid" }, cookie);
+    const missing = new mongoose.Types.ObjectId();
+    await SavedPost.create({ userId: reader.data.id, postId: missing });
+    assert.deepEqual((await profile(reader.cookie)).savedPosts, []);
+    assert(await SavedPost.exists({ postId: missing }));
   });
 
   it("reads a pre-existing account without rewriting it or exposing its hash", async () => {
@@ -163,10 +167,8 @@ describe("auth and user HTTP contracts", { skip: !port }, () => {
     const conflict = await request("POST", "auth/register", 400, account("taken"));
     exists.mock.restore();
     assert.equal(conflict.data.message, "Username or Email already exist");
-    for (const change of [{ email: other.data.email }, { username: null }]) {
-      const result = await request("PUT", path, 500, change, owner.cookie);
-      assert.equal(result.data.message, "Failed to update users!");
-    }
+    await request("PUT", path, 409, { email: other.data.email }, owner.cookie);
+    await request("PUT", path, 400, { username: null }, owner.cookie);
     const login = await request("POST", "auth/login", 200, account("edit"));
     assert.deepEqual(login.data, owner.data);
     await request("POST", "auth/login", 400, { username: { $ne: null }, password: "test-only" });

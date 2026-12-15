@@ -13,7 +13,9 @@ export const addMessage = async (req, res) => {
     if (!chat.user1Id.equals(userId) && !chat.user2Id.equals(userId)) {
       return res.status(403).json({ message: "You do not have permission to view this chat" });
     }
-    if (typeof text !== "string") return res.status(500).json(failure);
+    if (typeof text !== "string" || !text.trim()) {
+      return res.status(400).json({ message: "Message text required" });
+    }
 
     const message = await Chat.db.transaction(async session => {
       const sent = await new Message({ text, chatId, userId }).save({ session });
@@ -26,7 +28,8 @@ export const addMessage = async (req, res) => {
       return sent;
     });
     return res.status(200).json(message);
-  } catch {
+  } catch (error) {
+    if (error.name === "CastError") return res.status(400).json({ message: "Invalid chat ID" });
     return res.status(500).json(failure);
   }
 };

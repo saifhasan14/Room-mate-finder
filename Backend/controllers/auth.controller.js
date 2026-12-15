@@ -4,14 +4,13 @@ import User from "../models/User.js";
 import { userInfo } from "../lib/userInfo.js";
 
 function sendSession(res, user) {
-  // Preserve the existing numeric lifetime for both APIs during this migration.
-  const age = 1000 * 60 * 60 * 24 * 7;
+  const lifetimeSeconds = 7 * 24 * 60 * 60;
   const token = jwt.sign(
     { id: user.id, isAdmin: false },
     process.env.JWT_SECRET_KEY,
-    { expiresIn: age }
+    { expiresIn: lifetimeSeconds }
   );
-  return res.cookie("token", token, { httpOnly: true, maxAge: age })
+  return res.cookie("token", token, { httpOnly: true, maxAge: lifetimeSeconds * 1000 })
     .status(200).json(userInfo(user));
 }
 
@@ -20,8 +19,9 @@ export const register = async (req, res) => {
   const duplicate = { message: "Username or Email already exist" };
   const failure = { message: "Failed to create user!" };
 
-  if (![username, email, password].every(value => typeof value === "string")) {
-    return res.status(500).json(failure);
+  if (![username, email, password].every(value => typeof value === "string" && value.trim()) ||
+      !/^[^\s@]+@[^\s@]+$/.test(email)) {
+    return res.status(400).json({ message: "Username, valid email and password required" });
   }
 
   try {

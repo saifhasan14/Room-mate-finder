@@ -11,6 +11,14 @@ export function validateConfig() {
   for (const key of ["DATABASE_URL", "JWT_SECRET_KEY", "CLIENT_URL"]) {
     if (!process.env[key]?.trim()) throw new Error(`${key} is required.`);
   }
+  const port = process.env.PORT ?? "3001";
+  if (!/^\d+$/.test(port) || Number(port) > 65535) {
+    throw new Error("PORT must be an integer between 0 and 65535.");
+  }
+  const origin = process.env.CLIENT_URL;
+  if (!URL.canParse(origin) || !/^https?:\/\//.test(origin) || new URL(origin).origin !== origin) {
+    throw new Error("CLIENT_URL must be an HTTP origin without a path or trailing slash.");
+  }
 }
 
 let connecting;

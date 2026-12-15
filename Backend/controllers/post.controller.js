@@ -33,13 +33,19 @@ export const getPosts = async (req, res) => {
       if (!query[key]) continue;
       const choices = Post.schema.path(key).enumValues;
       if (typeof query[key] !== "string" || (choices.length && !choices.includes(query[key]))) {
-        return res.status(500).json({ message: "Failed to get posts" });
+        return res.status(400).json({ message: "Invalid listing filter" });
       }
       filter[key] = query[key];
+    }
+    for (const value of [query.bedroom, query.minPrice, query.maxPrice]) {
+      if (value && (typeof value !== "string" || !/^\d+$/.test(value) || Number(value) > 2147483647)) {
+        return res.status(400).json({ message: "Invalid numeric filter" });
+      }
     }
     const bedroom = parseInt(query.bedroom, 10);
     const min = parseInt(query.minPrice, 10);
     const max = parseInt(query.maxPrice, 10);
+    if (min > max) return res.status(400).json({ message: "Invalid price range" });
     if (Number.isInteger(bedroom)) filter.bedroom = bedroom;
     if (Number.isInteger(min)) filter.price = { $gte: min };
     if (Number.isInteger(max)) filter.price = { ...filter.price, $lte: max };
@@ -74,7 +80,7 @@ export const getPost = async (req, res) => {
       .populate({ path: "postDetail", model: PostDetail, select: [...detailFields, "postId"] })
       .populate({ path: "user", model: User, select: "username avatar" });
 
-    if (!post) return res.status(200).json({ isSaved: false });
+    if (!post) return res.status(404).json({ message: "Post not found" });
     if (!post.user) return res.status(500).json({ message: "Failed to get post" });
 
     let viewer;
@@ -88,18 +94,20 @@ export const getPost = async (req, res) => {
     const isSaved = viewer ? Boolean(await SavedPost.exists({ postId: id, userId: viewer })) : false;
     const result = post.toJSON();
     result.user.avatar ??= null;
-    if (result.postDetail) {
-      for (const key of detailFields) result.postDetail[key] ??= null;
-    }
+    // Older listings may lack a detail document. The listing page reads its fields directly.
+    result.postDetail ??= { desc: "" };
+    for (const key of detailFields) result.postDetail[key] ??= null;
     return res.status(200).json({ ...result, isSaved });
-  } catch {
+  } catch (error) {
+    if (error.name === "CastError") return res.status(400).json({ message: "Invalid post ID" });
     return res.status(500).json({ message: "Failed to get post" });
   }
 };
 
 export const addPost = async (req, res) => {
   try {
-    const { postData, postDetail } = req.body;
+    const { postData, postDetail } = req.body ?? {};
+    if (!postData || postDetail === null) return res.status(400).json({ message: "Invalid listing" });
     const data = { ...pickFields(postData, postFields), userId: req.userId };
     if (postDetail === undefined) return res.status(200).json(await Post.create(data));
 
@@ -110,7 +118,10 @@ export const addPost = async (req, res) => {
       return listing;
     });
     return res.status(200).json(post);
-  } catch {
+  } catch (error) {
+    if (["ValidationError", "CastError"].includes(error.name)) {
+      return res.status(400).json({ message: "Invalid listing" });
+    }
     return res.status(500).json({ message: "Failed to create post" });
   }
 };
@@ -120,9 +131,13 @@ export const updatePost = async (req, res) => {
   const failure = { message: "Failed to update posts" };
   try {
     const { postData = {}, postDetail } = req.body ?? {};
+    if (!postData || postDetail === null) return res.status(400).json({ message: "Invalid listing" });
     const changes = pickFields(postData, postFields);
     const detailChanges = postDetail === undefined ? {} : pickFields(postDetail, detailFields);
     const editDetails = Object.keys(detailChanges).length > 0;
+    if (!editDetails && !Object.keys(changes).length) {
+      return res.status(400).json({ message: "No listing fields supplied" });
+    }
     const update = async session => {
       const owned = { _id: id, userId: req.userId };
       // Only look up the reason for a miss when the owner-scoped operation failed.
@@ -143,7 +158,10 @@ export const updatePost = async (req, res) => {
     if (status === 403) return res.status(403).json({ message: "Not Authorized!" });
     if (status === 404) return res.status(404).json({ message: "Post not found" });
     return res.status(200).end();
-  } catch {
+  } catch (error) {
+    if (["ValidationError", "CastError"].includes(error.name)) {
+      return res.status(400).json({ message: "Invalid listing" });
+    }
     return res.status(500).json(failure);
   }
 };
@@ -152,20 +170,23 @@ export const deletePost = async (req, res) => {
   const { id } = req.params;
   const failure = { message: "Failed to delete post" };
   try {
-    const post = await Post.findById(id).select("userId");
-    if (!post) return res.status(500).json(failure);
-    if (!post.userId.equals(req.userId)) {
-      return res.status(403).json({ message: "Not Authorized!" });
-    }
+    const status = await Post.db.transaction(async session => {
+      const post = await Post.findById(id).select("userId").session(session);
+      if (!post) return 404;
+      if (!post.userId.equals(req.userId)) return 403;
+      if (await SavedPost.exists({ postId: id }).session(session)) return 409;
 
-    // Match Prisma's required relations without cascading into other collections.
-    if (await PostDetail.exists({ postId: id }) || await SavedPost.exists({ postId: id })) {
-      return res.status(500).json(failure);
-    }
-    const result = await Post.deleteOne({ _id: id, userId: req.userId });
-    if (!result.deletedCount) return res.status(500).json(failure);
+      // A detail belongs exclusively to its listing. Keep other users' bookmarks intact.
+      await Post.deleteOne({ _id: id, userId: req.userId }, { session }).orFail();
+      await PostDetail.deleteOne({ postId: id }, { session });
+      return 200;
+    });
+    if (status === 403) return res.status(403).json({ message: "Not Authorized!" });
+    if (status === 404) return res.status(404).json({ message: "Post not found" });
+    if (status === 409) return res.status(409).json({ message: "Post is still bookmarked" });
     return res.status(200).json({ message: "Post deleted" });
-  } catch {
+  } catch (error) {
+    if (error.name === "CastError") return res.status(400).json({ message: "Invalid post ID" });
     return res.status(500).json(failure);
   }
 };

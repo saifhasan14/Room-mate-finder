@@ -28,7 +28,9 @@ export const getChats = async (req, res) => {
     ]));
     return res.status(200).json(chats.map((chat, index) => ({
       ...chatInfo(chat),
-      receiver: receivers.get(String(receiverIds[index])) ?? null
+      receiver: receivers.get(String(receiverIds[index])) ?? {
+        id: String(receiverIds[index]), username: "Deleted user", avatar: null
+      }
     })));
   } catch {
     return res.status(500).json({ message: "Failed to get chats!" });
@@ -37,12 +39,12 @@ export const getChats = async (req, res) => {
 
 export const getChat = async (req, res) => {
   const { id } = req.params;
+  if (!isObjectIdOrHexString(id)) return res.status(400).json({ message: "Invalid chat ID" });
   try {
-    // GET returns the pre-update state, even though opening the chat marks it seen.
     const chat = await Chat.findOneAndUpdate(
       { _id: id, ...participant(req.userId) },
-      { $push: { seenBy: req.userId } },
-      { returnDocument: "before" }
+      { $addToSet: { seenBy: req.userId } },
+      { returnDocument: "after" }
     ).select(chatFields).populate({
       path: "messages", model: Message, select: "text userId chatId createdAt",
       options: { sort: { createdAt: 1 } }
@@ -60,11 +62,12 @@ export const getChat = async (req, res) => {
 export const addChat = async (req, res) => {
   const receiverId = req.body?.receiverId;
   const failure = { message: "Failed to add chat!" };
-  if (!isObjectIdOrHexString(receiverId)) return res.status(500).json(failure);
+  if (!isObjectIdOrHexString(receiverId)) return res.status(400).json({ message: "Invalid receiver" });
 
   const [user1Id, user2Id] = [req.userId, receiverId].sort();
   const pair = { user1Id, user2Id };
   try {
+    if (!await User.exists({ _id: receiverId })) return res.status(404).json({ message: "Receiver not found" });
     let chat;
     try {
       chat = await Chat.findOneAndUpdate(
@@ -85,16 +88,17 @@ export const addChat = async (req, res) => {
 
 export const readChat = async (req, res) => {
   const { id } = req.params;
+  if (!isObjectIdOrHexString(id)) return res.status(400).json({ message: "Invalid chat ID" });
   const failure = { message: "Failed to read chat!" };
   try {
     const chat = await Chat.findOneAndUpdate(
       { _id: id, ...participant(req.userId) },
-      { $set: { seenBy: [req.userId] } },
+      { $addToSet: { seenBy: [req.userId] } },
       { returnDocument: "after" }
     ).select(chatFields);
     if (!chat) {
       if (await Chat.exists({ _id: id })) return res.status(403).json({ message: "Unauthorized" });
-      return res.status(500).json(failure);
+      return res.status(404).json({ message: "Chat not found" });
     }
     return res.status(200).json(chatInfo(chat));
   } catch {

@@ -85,7 +85,7 @@ describe("listing HTTP contracts", { skip: !port }, () => {
     await SavedPost.create({ userId: reader.id, postId: created.id });
     assert.equal((await request("GET", path, 200, reader)).isSaved, true);
     assert.equal((await request("GET", path, 200, owner)).isSaved, false);
-    await request("DELETE", path, 500, owner);
+    await request("DELETE", path, 409, owner);
     assert(await Post.exists({ _id: created.id }));
   });
 
@@ -96,32 +96,37 @@ describe("listing HTTP contracts", { skip: !port }, () => {
     assert.deepEqual(await request("GET", path, 200), [JSON.parse(JSON.stringify(listing))]);
     assert.deepEqual(await request("GET", "?city=Delhi&property=house", 200), []);
     assert.equal((await request("GET", "?city=Delhi&bedroom=&minPrice=", 200)).length, 2);
-    assert.equal((await request("GET", "/" + listing.id, 200)).postDetail, null);
+    const { postDetail: missing } = await request("GET", "/" + listing.id, 200);
+    assert.equal(missing.desc, "");
+    assert.equal(missing.size, null);
+    assert.equal(await PostDetail.exists({ postId: listing.id }), null);
   });
 
   it("rolls back invalid nested creates and preserves missing listing responses", async () => {
     const data = { ...postData, title: "Invalid create" };
-    await request("POST", "", 500, owner, { postData: data, postDetail: { size: 10 } });
+    await request("POST", "", 400, owner, { postData: data, postDetail: { size: 10 } });
     assert.equal(await Post.exists({ title: data.title }), null);
     const path = "/" + new mongoose.Types.ObjectId();
-    assert.deepEqual(await request("GET", path, 200), { isSaved: false });
-    await request("GET", "/invalid", 500);
-    await request("DELETE", path, 500, owner);
+    await request("GET", path, 404);
+    await request("GET", "/invalid", 400);
+    await request("DELETE", path, 404, owner);
   });
 
-  it("returns empty 200 on PUT and restricts deletion with a required detail", async () => {
+  it("returns empty 200 on PUT and deletes the owned detail atomically", async () => {
     const post = await Post.create({ ...postData, userId: owner.id });
     await PostDetail.create({ ...postDetail, postId: post.id });
     assert.equal(await request("PUT", "/" + post.id, 200, owner, { postData: { price: 42 } }), null);
     assert.equal((await Post.findById(post.id)).price, 42);
-    await request("DELETE", "/" + post.id, 500, owner);
+    await request("DELETE", "/" + post.id, 200, owner);
+    assert.equal(await PostDetail.exists({ postId: post.id }), null);
+    assert.equal(await Post.exists({ _id: post.id }), null);
   });
 
   it("accepts a post without details and restricts deletion with a bookmark alone", async () => {
     const post = await request("POST", "", 200, owner, { postData });
     await SavedPost.create({ postId: post.id, userId: reader.id });
-    await request("DELETE", "/" + post.id, 500, owner);
-    await request("GET", "?type=bad", 500);
+    await request("DELETE", "/" + post.id, 409, owner);
+    await request("GET", "?type=bad", 400);
   });
 
   it("restricts edits to the owner and rolls back both writes on invalid details", async () => {
@@ -142,16 +147,16 @@ describe("listing HTTP contracts", { skip: !port }, () => {
     assert.equal(after.postDetail.postId, created.id);
     assert.equal(after.postDetail.size, 500);
     assert.equal(after.postDetail.desc, postDetail.desc);
-    await request("PUT", path, 500, owner, { postData: { price: 111 }, postDetail: { size: 2.5 } });
+    await request("PUT", path, 400, owner, { postData: { price: 111 }, postDetail: { size: 2.5 } });
     assert.deepEqual(await request("GET", path, 200), after);
-    await request("PUT", path, 500, owner, { postData: { type: "invalid" } });
+    await request("PUT", path, 400, owner, { postData: { type: "invalid" } });
     await request("PUT", "/" + new mongoose.Types.ObjectId(), 404, owner, edit);
   });
 
   it("adds missing details and validates the required description", async () => {
     const post = await Post.create({ ...postData, userId: owner.id });
     const path = "/" + post.id;
-    await request("PUT", path, 500, owner, { postDetail: { size: 30 } });
+    await request("PUT", path, 400, owner, { postDetail: { size: 30 } });
     await request("PUT", path, 200, owner, { postDetail });
     assert.equal((await request("GET", path, 200)).postDetail.desc, postDetail.desc);
   });
@@ -170,6 +175,8 @@ describe("listing HTTP contracts", { skip: !port }, () => {
     const first = await list("sort=price&page=1&limit=2");
     const second = await list("sort=price&page=2&limit=2");
     assert.deepEqual([...first, ...second].map(p => p.id), rows.map(row => row.id));
+    await request("GET", "?minPrice=500&maxPrice=400", 400);
+    await request("GET", "?minPrice=20abc", 400);
     await request("GET", "?limit=101", 400);
     await request("GET", "?page=-1", 400);
     await request("GET", "?sort=password", 400);

@@ -55,11 +55,11 @@ describe("chat and message HTTP contracts", { skip: !port }, () => {
       await request(method, path, "invalid", 403, method === "GET" ? undefined : {});
     }
     await request("GET", "chats/" + id, alice, 404);
-    await request("PUT", "chats/read/" + id, alice, 500, {});
+    await request("PUT", "chats/read/" + id, alice, 404, {});
     await request("POST", "messages/" + id, alice, 404, { text: "hello" });
-    await request("GET", "chats/bad", alice, 500);
-    await request("POST", "chats", alice, 500, { receiverId: "bad" });
-    await request("POST", "messages/bad", alice, 500, { text: "hello" });
+    await request("GET", "chats/bad", alice, 400);
+    await request("POST", "chats", alice, 400, { receiverId: "bad" });
+    await request("POST", "messages/bad", alice, 400, { text: "hello" });
   });
 
   it("orders the pair, reuses the same chat, and projects only public receiver fields", async () => {
@@ -85,10 +85,10 @@ describe("chat and message HTTP contracts", { skip: !port }, () => {
     assert.equal(await Message.countDocuments({ chatId: chat.id }), 0);
   });
 
-  it("uses the token sender, updates the preview and preserves GET and PUT read semantics", async () => {
+  it("uses the token sender, updates the preview and keeps GET and PUT read receipts idempotent", async () => {
     const chat = await open(alice, eve);
     const path = "messages/" + chat.id;
-    await request("POST", path, alice, 500, {});
+    await request("POST", path, alice, 400, {});
     const sent = await request("POST", path, eve, 200, { text: "hello", userId: bob.id });
     assert.match(sent.id, /^[a-f0-9]{24}$/);
     assert.deepEqual(sent, { id: sent.id, chatId: chat.id, userId: eve.id, text: "hello", createdAt: sent.createdAt });
@@ -99,27 +99,28 @@ describe("chat and message HTTP contracts", { skip: !port }, () => {
     const read = await request("GET", "chats/" + chat.id, alice, 200);
     assert.equal(read.lastMessage, "hello");
     assert.deepEqual(read.messages, [JSON.parse(JSON.stringify(older)), sent]);
-    assert.deepEqual(read.seenBy, [eve.id]);
+    assert.deepEqual(read.seenBy, [eve.id, alice.id]);
     const again = await request("GET", "chats/" + chat.id, alice, 200);
     assert.deepEqual(again.seenBy, [eve.id, alice.id]);
-    assert.deepEqual((await open(alice, eve)).seenBy, [eve.id, alice.id, alice.id]);
+    assert.deepEqual((await open(alice, eve)).seenBy, [eve.id, alice.id]);
     const updated = await request("PUT", "chats/read/" + chat.id, alice, 200, {});
-    assert.deepEqual(updated.seenBy, [alice.id]);
+    assert.deepEqual(updated.seenBy, [eve.id, alice.id]);
     assert.equal(updated.messages, undefined);
-    const empty = await request("POST", path, alice, 200, { text: "" });
-    assert.equal(empty.text, "");
+    await request("POST", path, alice, 400, { text: "" });
   });
 
   it("batches receiver queries, including missing users", async () => {
     await open(alice, bob);
     await open(alice, eve);
-    await open(alice, { id: String(new mongoose.Types.ObjectId()) });
+    const missing = new mongoose.Types.ObjectId();
+    await request("POST", "chats", alice, 404, { receiverId: String(missing) });
+    await Chat.create({ user1Id: alice.id, user2Id: missing });
     const queries = [];
     mongoose.set("debug", (collection, method) => queries.push([collection, method]));
     try {
       const chats = await request("GET", "chats", alice, 200);
       assert.equal(chats.length, 3);
-      assert.equal(chats.filter(chat => chat.receiver === null).length, 1);
+      assert.equal(chats.filter(chat => chat.receiver.username === "Deleted user").length, 1);
       assert.deepEqual(queries, [["Chat", "find"], ["User", "find"]]);
     } finally {
       mongoose.set("debug", false);
