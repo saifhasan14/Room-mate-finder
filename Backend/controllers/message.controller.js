@@ -1,57 +1,32 @@
-import prisma from "../lib/prisma.js";
+import Chat from "../models/Chat.js";
+import Message from "../models/Message.js";
 
 export const addMessage = async (req, res) => {
-  const tokenUserId = req.userId;
-  const chatId = req.params.chatId;
-  const text = req.body.text;
+  const { chatId } = req.params;
+  const { userId } = req;
+  const text = req.body?.text;
+  const failure = { message: "Failed to add message!" };
 
   try {
-    // const chat = await prisma.chat.findUnique({
-    //   where: {
-    //     id: chatId,
-    //     userIDs: {
-    //       hasSome: [tokenUserId],
-    //     },
-    //   },
-    // });
-    const chat = await prisma.chat.findUnique({
-      where: {
-        id: chatId,
-      },
-    });
-
+    const chat = await Chat.findById(chatId).select("user1Id user2Id");
     if (!chat) return res.status(404).json({ message: "Chat not found!" });
-
-    const user1 = String(chat.user1Id);
-    const user2 = String(chat.user2Id);
-    const current = String(tokenUserId);
-
-    if (user1 !== current && user2 !== current) {
+    if (!chat.user1Id.equals(userId) && !chat.user2Id.equals(userId)) {
       return res.status(403).json({ message: "You do not have permission to view this chat" });
     }
+    if (typeof text !== "string") return res.status(500).json(failure);
 
-
-    const message = await prisma.message.create({
-      data: {
-        text,
-        chatId,
-        userId: tokenUserId,
-      },
+    const message = await Chat.db.transaction(async session => {
+      const sent = await new Message({ text, chatId, userId }).save({ session });
+      const result = await Chat.updateOne(
+        { _id: chatId, $or: [{ user1Id: userId }, { user2Id: userId }] },
+        { $set: { seenBy: [userId], lastMessage: text } },
+        { session }
+      );
+      if (!result.matchedCount) throw new Error("Chat membership changed");
+      return sent;
     });
-
-    await prisma.chat.update({
-      where: {
-        id: chatId,
-      },
-      data: {
-        seenBy: [tokenUserId],
-        lastMessage: text,
-      },
-    });
-
-    res.status(200).json(message);
-  } catch (err) {
-    console.log(err);
-    res.status(500).json({ message: "Failed to add message!" });
+    return res.status(200).json(message);
+  } catch {
+    return res.status(500).json(failure);
   }
 };

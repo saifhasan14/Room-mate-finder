@@ -1,151 +1,103 @@
-import prisma from "../lib/prisma.js";
+import { isObjectIdOrHexString } from "mongoose";
+import Chat from "../models/Chat.js";
+import Message from "../models/Message.js";
+import User from "../models/User.js";
+
+const chatFields = "user1Id user2Id createdAt seenBy lastMessage";
+
+function participant(userId) {
+  return { $or: [{ user1Id: userId }, { user2Id: userId }] };
+}
+
+function chatInfo(chat) {
+  return { ...chat.toJSON(), lastMessage: chat.lastMessage ?? null };
+}
 
 export const getChats = async (req, res) => {
-  const tokenUserId = req.userId;
-
   try {
-    const chats = await prisma.chat.findMany({
-      where: {
-        OR: [{ user1Id: tokenUserId }, { user2Id: tokenUserId }],
-      },
-    });
+    const chats = await Chat.find(participant(req.userId)).select(chatFields);
+    if (!chats.length) return res.status(200).json([]);
 
-    for (const chat of chats) {
-      const receiverId =
-        chat.user1Id === tokenUserId ? chat.user2Id : chat.user1Id;
-
-      const receiver = await prisma.user.findUnique({
-        where: {
-          id: receiverId,
-        },
-        select: {
-          id: true,
-          username: true,
-          avatar: true,
-        },
-      });
-      chat.receiver = receiver;
-    }
-
-    res.status(200).json(chats);
-  } catch (err) {
-    console.log(err);
-    res.status(500).json({ message: "Failed to get chats!" });
+    // Fetch all receivers in one query, keeping both stored participant IDs intact.
+    const receiverIds = chats.map(chat =>
+      chat.user1Id.equals(req.userId) ? chat.user2Id : chat.user1Id
+    );
+    const users = await User.find({ _id: { $in: receiverIds } }).select("username avatar");
+    const receivers = new Map(users.map(user => [
+      user.id, { id: user.id, username: user.username, avatar: user.avatar ?? null }
+    ]));
+    return res.status(200).json(chats.map((chat, index) => ({
+      ...chatInfo(chat),
+      receiver: receivers.get(String(receiverIds[index])) ?? null
+    })));
+  } catch {
+    return res.status(500).json({ message: "Failed to get chats!" });
   }
 };
 
 export const getChat = async (req, res) => {
-  const tokenUserId = req.userId;
-
+  const { id } = req.params;
   try {
-    const chat = await prisma.chat.findUnique({
-      where: {
-        id: req.params.id,
-      },
-      include: {
-        messages: {
-          orderBy: {
-            createdAt: "asc",
-          },
-        },
-      },
+    // GET returns the pre-update state, even though opening the chat marks it seen.
+    const chat = await Chat.findOneAndUpdate(
+      { _id: id, ...participant(req.userId) },
+      { $push: { seenBy: req.userId } },
+      { returnDocument: "before" }
+    ).select(chatFields).populate({
+      path: "messages", model: Message, select: "text userId chatId createdAt",
+      options: { sort: { createdAt: 1 } }
     });
-
     if (!chat) {
+      if (await Chat.exists({ _id: id })) return res.status(403).json({ message: "Unauthorized" });
       return res.status(404).json({ message: "Chat not found" });
     }
-
-    // Permission check
-    const user1 = String(chat.user1Id);
-    const user2 = String(chat.user2Id);
-    const current = String(tokenUserId);
-
-    if (user1 !== current && user2 !== current) {
-      return res.status(403).json({ message: "Unauthorized" });
-    }
-
-    // Mark as seen
-    await prisma.chat.update({
-      where: {
-        id: req.params.id,
-      },
-      data: {
-        seenBy: {
-          push: tokenUserId,
-        },
-      },
-    });
-
-    res.status(200).json(chat);
-  } catch (err) {
-    console.log("GET CHAT ERROR:", err);
-    res.status(500).json({ message: "Failed to get chat!" });
+    return res.status(200).json(chatInfo(chat));
+  } catch {
+    return res.status(500).json({ message: "Failed to get chat!" });
   }
 };
 
 export const addChat = async (req, res) => {
-  const tokenUserId = req.userId;
-  const receiverId = req.body.receiverId;
+  const receiverId = req.body?.receiverId;
+  const failure = { message: "Failed to add chat!" };
+  if (!isObjectIdOrHexString(receiverId)) return res.status(500).json(failure);
 
+  const [user1Id, user2Id] = [req.userId, receiverId].sort();
+  const pair = { user1Id, user2Id };
   try {
-    const ids = [tokenUserId, receiverId].sort();
-
-    const existingChat = await prisma.chat.findUnique({
-      where: {
-        user1Id_user2Id: {
-          user1Id: ids[0],
-          user2Id: ids[1],
-        },
-      },
-    });
-
-    if (existingChat) {
-      return res.status(200).json(existingChat);
+    let chat;
+    try {
+      chat = await Chat.findOneAndUpdate(
+        pair,
+        { $setOnInsert: { seenBy: [req.userId] } },
+        { upsert: true, returnDocument: "after", runValidators: true }
+      ).select(chatFields);
+    } catch (error) {
+      // A concurrent upsert may have inserted the unique pair first.
+      if (error.code !== 11000) throw error;
+      chat = await Chat.findOne(pair).select(chatFields);
     }
-
-    const newChat = await prisma.chat.create({
-      data: {
-        user1Id: ids[0],
-        user2Id: ids[1],
-        seenBy: [tokenUserId],
-      },
-    });
-
-    res.status(200).json(newChat);
-  } catch (err) {
-    console.log(err);
-    res.status(500).json({ message: "Failed to add chat!" });
+    return res.status(200).json(chatInfo(chat));
+  } catch {
+    return res.status(500).json(failure);
   }
 };
 
 export const readChat = async (req, res) => {
-  const tokenUserId = req.userId;
-
+  const { id } = req.params;
+  const failure = { message: "Failed to read chat!" };
   try {
-    const chat = await prisma.chat.findUnique({
-      where: { id: req.params.id },
-    });
-
-    const user1 = String(chat.user1Id);
-    const user2 = String(chat.user2Id);
-    const current = String(tokenUserId);
-
-    if (user1 !== current && user2 !== current) {
-      return res.status(403).json({ message: "Unauthorized" });
+    const chat = await Chat.findOneAndUpdate(
+      { _id: id, ...participant(req.userId) },
+      { $set: { seenBy: [req.userId] } },
+      { returnDocument: "after" }
+    ).select(chatFields);
+    if (!chat) {
+      if (await Chat.exists({ _id: id })) return res.status(403).json({ message: "Unauthorized" });
+      return res.status(500).json(failure);
     }
-
-    const updatedChat = await prisma.chat.update({
-      where: { id: req.params.id },
-      data: {
-        seenBy: {
-          set: [tokenUserId],
-        },
-      },
-    });
-
-    res.status(200).json(updatedChat);
-  } catch (err) {
-    console.log(err);
-    res.status(500).json({ message: "Failed to read chat!" });
+    return res.status(200).json(chatInfo(chat));
+  } catch {
+    return res.status(500).json(failure);
   }
 };

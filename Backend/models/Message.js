@@ -9,6 +9,9 @@ const messageSchema = new Schema({
   createdAt
 }, { ...schemaOptions, collection: "Message" });
 
+// The existing API requires a string but accepts an empty one.
+messageSchema.path("text").checkRequired = value => typeof value === "string";
+
 messageSchema.virtual("chat", {
   ref: "Chat", localField: "chatId", foreignField: "_id", justOne: true
 });

@@ -3,7 +3,6 @@ import cors from "cors";
 import cookieParser from "cookie-parser";
 import { once } from "node:events";
 import { connectDB, disconnectDB, validateConfig } from "./lib/db.js";
-import prisma from "./lib/prisma.js";
 
 import authRoute from "./routes/auth.route.js";
 import testRoute from "./routes/test.route.js";
@@ -51,8 +50,9 @@ async function shutdown() {
     clearTimeout(deadline);
   }
 
-  const results = await Promise.allSettled([disconnectDB(), prisma.$disconnect()]);
-  if (results.some(result => result.status === "rejected")) {
+  try {
+    await disconnectDB();
+  } catch {
     console.error("Database cleanup failed.");
     process.exitCode = 1;
   }
@@ -60,8 +60,8 @@ async function shutdown() {
 
 async function start() {
   try {
-    const mongooseEnabled = validateConfig();
-    if (mongooseEnabled) await connectDB();
+    validateConfig();
+    await connectDB();
   } catch (error) {
     console.error(error.message);
     process.exitCode = 1;

@@ -10,13 +10,9 @@ const config = {
   JWT_SECRET_KEY: "test-only"
 };
 
-test("Mongoose is opt-in and invalid configuration fails early", t => {
+test("required application configuration is validated before connecting", t => {
   t.mock.property(process, "env", { ...config });
-  assert.equal(validateConfig(), false);
-  process.env.MONGOOSE_ENABLED = "true";
-  assert.equal(validateConfig(), true);
-  process.env.MONGOOSE_ENABLED = "typo";
-  assert.throws(validateConfig, /MONGOOSE_ENABLED/);
+  assert.doesNotThrow(validateConfig);
   for (const key of Object.keys(config)) {
     process.env = { ...config, [key]: " " };
     assert.throws(validateConfig, new RegExp(key));

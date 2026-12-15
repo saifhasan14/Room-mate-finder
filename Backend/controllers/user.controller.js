@@ -1,159 +1,120 @@
-import prisma from "../lib/prisma.js";
 import bcrypt from "bcrypt";
+import { isObjectIdOrHexString } from "mongoose";
+import User from "../models/User.js";
+import Post from "../models/Post.js";
+import SavedPost from "../models/SavedPost.js";
+import Chat from "../models/Chat.js";
+import { userInfo } from "../lib/userInfo.js";
 
 export const getUsers = async (req, res) => {
   try {
-    const users = await prisma.user.findMany();
-    res.status(200).json(users);
-  } catch (err) {
-    console.log(err);
-    res.status(500).json({ message: "Failed to get users!" });
+    const users = await User.find();
+    return res.status(200).json(users.map(userInfo));
+  } catch {
+    return res.status(500).json({ message: "Failed to get users!" });
   }
 };
 
 export const getUser = async (req, res) => {
-  const id = req.params.id;
   try {
-    const user = await prisma.user.findUnique({
-      where: { id },
-    });
-    res.status(200).json(user);
-  } catch (err) {
-    console.log(err);
-    res.status(500).json({ message: "Failed to get user!" });
+    const user = await User.findById(req.params.id);
+    return res.status(200).json(user ? userInfo(user) : null);
+  } catch {
+    return res.status(500).json({ message: "Failed to get user!" });
   }
 };
 
 export const updateUser = async (req, res) => {
-  const id = req.params.id;
-  const tokenUserId = req.userId;
-  console.log("sdfgsdfg");
-  const { password, avatar, ...inputs } = req.body;
-  
-
-  if (id !== tokenUserId) {
+  const { id } = req.params;
+  if (id !== req.userId) {
     return res.status(403).json({ message: "Not Authorized!" });
   }
 
-  let updatedPassword = null;
+  const { username, email, password, avatar } = req.body ?? {};
+  const failure = { message: "Failed to update users!" };
   try {
-    if (password) {
-      updatedPassword = await bcrypt.hash(password, 10);
-    }
+    const changes = {};
+    if (username !== undefined) changes.username = username;
+    if (email !== undefined) changes.email = email;
+    if (avatar) changes.avatar = avatar;
+    if (password) changes.password = await bcrypt.hash(password, 10);
 
-    const updatedUser = await prisma.user.update({
-      where: { id },
-      data: {
-        ...inputs,
-        ...(updatedPassword && { password: updatedPassword }),
-        ...(avatar && { avatar }),
-      },
+    const user = await User.findByIdAndUpdate(id, { $set: changes }, {
+      returnDocument: "after",
+      runValidators: true
     });
-    
-    // removing password from response to frontend
-    const { password: userPassword, ...rest } = updatedUser;
-
-    res.status(200).json(rest);
-  } catch (err) {
-    console.log(err);
-    res.status(500).json({ message: "Failed to update users!" });
+    if (!user) return res.status(500).json(failure);
+    return res.status(200).json(userInfo(user));
+  } catch {
+    // Prisma returned the same response for invalid IDs, validation and duplicate keys.
+    return res.status(500).json(failure);
   }
 };
 
 export const deleteUser = async (req, res) => {
-  const id = req.params.id;
-  const tokenUserId = req.userId;
-
-  if (id !== tokenUserId) {
+  const { id } = req.params;
+  if (id !== req.userId) {
     return res.status(403).json({ message: "Not Authorized!" });
   }
 
+  const failure = { message: "Failed to delete users!" };
   try {
-    await prisma.user.delete({
-      where: { id },
-    });
-    res.status(200).json({ message: "User deleted" });
-  } catch (err) {
-    console.log(err);
-    res.status(500).json({ message: "Failed to delete users!" });
+    // Preserve Prisma's required relations. Mongoose refs alone do not restrict deletes.
+    if (await Post.exists({ userId: id }) || await SavedPost.exists({ userId: id })) {
+      return res.status(500).json(failure);
+    }
+    const result = await User.deleteOne({ _id: id });
+    if (!result.deletedCount) return res.status(500).json(failure);
+    return res.status(200).json({ message: "User deleted" });
+  } catch {
+    return res.status(500).json(failure);
   }
 };
 
 export const savePost = async (req, res) => {
-  const postId = req.body.postId;
-  const tokenUserId = req.userId;
+  const userId = req.userId;
+  const postId = req.body?.postId;
+  const failure = { message: "Failed to save post!" };
+  if (!isObjectIdOrHexString(postId)) return res.status(500).json(failure);
 
   try {
-    const savedPost = await prisma.savedPost.findUnique({
-      where: {
-        userId_postId: {
-          userId: tokenUserId,
-          postId,
-        },
-      },
-    });
-
-    if (savedPost) {
-      await prisma.savedPost.delete({
-        where: {
-          id: savedPost.id,
-        },
-      });
-      res.status(200).json({ message: "Post removed from saved list" });
-    } else {
-      await prisma.savedPost.create({
-        data: {
-          userId: tokenUserId,
-          postId,
-        },
-      });
-      res.status(200).json({ message: "Post saved" });
+    const saved = await SavedPost.exists({ userId, postId });
+    if (saved) {
+      const result = await SavedPost.deleteOne({ _id: saved._id });
+      if (!result.deletedCount) return res.status(500).json(failure);
+      return res.status(200).json({ message: "Post removed from saved list" });
     }
-  } catch (err) {
-    console.log(err);
-    res.status(500).json({ message: "Failed to save post!" });
+    await SavedPost.create({ userId, postId });
+    return res.status(200).json({ message: "Post saved" });
+  } catch {
+    return res.status(500).json(failure);
   }
 };
 
 export const profilePosts = async (req, res) => {
-  const tokenUserId = req.userId;
+  const userId = req.userId;
+  const failure = { message: "Failed to get profile posts!" };
   try {
-    const userPosts = await prisma.post.findMany({
-      where: { userId: tokenUserId },
-    });
-    const saved = await prisma.savedPost.findMany({
-      where: { userId: tokenUserId },
-      include: {
-        post: true,
-      },
-    });
-
-    const savedPosts = saved.map((item) => item.post);
-    res.status(200).json({ userPosts, savedPosts });
-  } catch (err) {
-    console.log(err);
-    res.status(500).json({ message: "Failed to get profile posts!" });
+    const userPosts = await Post.find({ userId });
+    const saved = await SavedPost.find({ userId }).populate("post");
+    const savedPosts = saved.map(item => item.post);
+    // Prisma's required post relation rejects dangling bookmarks.
+    if (savedPosts.includes(null)) return res.status(500).json(failure);
+    return res.status(200).json({ userPosts, savedPosts });
+  } catch {
+    return res.status(500).json(failure);
   }
 };
 
 export const getNotificationNumber = async (req, res) => {
-  const tokenUserId = req.userId;
+  const userId = req.userId;
   try {
-    const number = await prisma.chat.count({
-      where: {
-        userIDs: {
-          hasSome: [tokenUserId],
-        },
-        NOT: {
-          seenBy: {
-            hasSome: [tokenUserId],
-          },
-        },
-      },
+    const number = await Chat.countDocuments({
+      $or: [{ user1Id: userId }, { user2Id: userId }],
+      seenBy: { $ne: userId }
     });
-    res.status(200).json(number);
-  } catch (err) {
-    console.log(err);
-    res.status(500).json({ message: "Failed to get profile posts!" });
+    return res.status(200).json(number);
+  } catch {
+    return res.status(500).json({ message: "Failed to get profile posts!" });
   }
 };

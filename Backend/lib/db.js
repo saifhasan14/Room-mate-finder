@@ -11,12 +11,6 @@ export function validateConfig() {
   for (const key of ["DATABASE_URL", "JWT_SECRET_KEY", "CLIENT_URL"]) {
     if (!process.env[key]?.trim()) throw new Error(`${key} is required.`);
   }
-
-  const enabled = process.env.MONGOOSE_ENABLED ?? "false";
-  if (!["true", "false"].includes(enabled)) {
-    throw new Error("MONGOOSE_ENABLED must be true or false.");
-  }
-  return enabled === "true";
 }
 
 let connecting;
