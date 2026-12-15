@@ -5,25 +5,24 @@
   "main": "app.js",
   "type": "module",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
+    "test": "node --test tests/*.test.js",
     "dev": "console-ninja node --env-file .env --watch app.js",
-    "start": "node --env-file .env --watch app.js"
+    "start": "node --env-file-if-exists=.env app.js"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "dependencies": {
-    "@prisma/client": "^7.10.1",
     "bcrypt": "^6.0.0",
     "cookie-parser": "^1.4.7",
     "cors": "^2.8.6",
     "env": "^0.0.2",
     "express": "^5.3.0",
     "jsonwebtoken": "^9.0.3",
+    "mongoose": "^9.13.5",
     "nodemon": "^3.1.14"
   },
   "devDependencies": {
-    "console-ninja": "^1.0.0",
-    "prisma": "^7.10.1"
+    "console-ninja": "^1.0.0"
   }
 }

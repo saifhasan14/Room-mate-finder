@@ -1,7 +1,8 @@
 import express from "express";
 import cors from "cors";
 import cookieParser from "cookie-parser";
-
+import { once } from "node:events";
+import { connectDB, disconnectDB, validateConfig } from "./lib/db.js";
 
 import authRoute from "./routes/auth.route.js";
 import testRoute from "./routes/test.route.js";
@@ -26,18 +27,64 @@ app.use("/api/posts", postRoute);
 app.use("/api/chats", chatRoute);
 app.use("/api/messages", messageRoute);
 
-app.use("/api/test", (req, res) => {
-    res.send("<h1>haha</h1>")
-})
+app.use((req, res) => res.status(404).json({ message: "Route not found" }));
+app.use((error, req, res, next) => {
+  if (res.headersSent) return next(error);
+  if (error.status === 413) return res.status(413).json({ message: "Request too large" });
+  if (error.status === 400) return res.status(400).json({ message: "Invalid request" });
+  return res.status(500).json({ message: "Internal server error" });
+});
 
-app.get('/test-cookie', (req, res) => {
-    console.log(req.cookies); // Check what cookies are being received
-    res.send('Cookie Test');
-  });
-// app.listen(3000, () => {
-//     console.log("server is running");
-// })
-app.listen(3001, "0.0.0.0", () => {
-    console.log("server is running");
-})
+let server;
+let shuttingDown = false;
+
+async function shutdown() {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  await startup;
+
+  // Stop accepting requests and let active handlers finish using their clients.
+  if (server?.listening) {
+    const deadline = setTimeout(() => server.closeAllConnections(), 10000);
+    await new Promise(resolve => server.close(resolve));
+    clearTimeout(deadline);
+  }
+
+  try {
+    await disconnectDB();
+  } catch {
+    console.error("Database cleanup failed.");
+    process.exitCode = 1;
+  }
+}
+
+async function start() {
+  try {
+    validateConfig();
+    await connectDB();
+  } catch (error) {
+    console.error(error.message);
+    process.exitCode = 1;
+    return;
+  }
+
+  if (shuttingDown) return;
+  const port = Number(process.env.PORT ?? 3001);
+  try {
+    server = app.listen(port, process.env.HOST || "0.0.0.0");
+    await once(server, "listening");
+    console.log("Server listening on port", server.address().port);
+  } catch (error) {
+    console.error(error.code === "EADDRINUSE"
+      ? `Port ${port} is in use. Set PORT to a free port.`
+      : "HTTP server failed to start.");
+    process.exitCode = 1;
+  }
+}
+
+const startup = start();
+process.on("SIGINT", shutdown);
+process.on("SIGTERM", shutdown);
+await startup;
+if (process.exitCode) await shutdown();
 
